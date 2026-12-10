@@ -7,6 +7,10 @@
 
 **Zero-dependency CLI and Python library for auditing `.env` files, `.env.example` templates, and Python / JS / TS source code before deployment or CI.**
 
+<p align="center">
+  <img src="assets/envspec-terminal-preview.png" alt="envspec terminal preview" width="840" />
+</p>
+
 ## The Problem
 
 Environment configuration silently drifts across repositories:
@@ -32,14 +36,16 @@ Environment configuration silently drifts across repositories:
 
 ## Installation
 
-Install directly from GitHub (`v0.3.0`):
+Install directly from GitHub (`v0.3.1`):
 
 ```bash
-pip install "git+https://github.com/yanpefnsc/envspec.git@v0.3.0"
+pip install "git+https://github.com/yanpefnsc/envspec.git@v0.3.1"
 # or isolated with pipx / uv:
-pipx install "git+https://github.com/yanpefnsc/envspec.git@v0.3.0"
-uv tool install "git+https://github.com/yanpefnsc/envspec.git@v0.3.0"
+pipx install "git+https://github.com/yanpefnsc/envspec.git@v0.3.1"
+uv tool install "git+https://github.com/yanpefnsc/envspec.git@v0.3.1"
 ```
+
+You can invoke `envspec` either directly or as a Python module (`python -m envspec`).
 
 For local development and tests:
 
@@ -198,7 +204,7 @@ Use the composite GitHub Action (`action.yml`) in CI:
 - uses: actions/checkout@v4
 
 - name: Audit env config and secrets
-  uses: yanpefnsc/envspec@v0.3.0
+  uses: yanpefnsc/envspec@v0.3.1
   with:
     command: check
     no-env: "true"
@@ -211,7 +217,7 @@ To emit **SARIF 2.1.0** and upload findings to GitHub Code Scanning (requires `s
 ```yaml
 - name: Run envspec with SARIF output
   id: envspec
-  uses: yanpefnsc/envspec@v0.3.0
+  uses: yanpefnsc/envspec@v0.3.1
   with:
     command: check
     no-env: "true"
@@ -265,7 +271,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/yanpefnsc/envspec
-    rev: v0.3.0
+    rev: v0.3.1
     hooks:
       - id: envspec-check
 ```

@@ -130,6 +130,26 @@ def test_cli_subprocess_entrypoint(sample_project: Path) -> None:
     assert proc.returncode == 0
     assert "All checks passed" in proc.stdout
 
+    mod_proc = subprocess.run(
+        [sys.executable, "-m", "envspec", "--version"],
+        cwd=sample_project,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert mod_proc.returncode == 0
+    assert f"envspec {__version__}" in mod_proc.stdout
+
+    mod_check = subprocess.run(
+        [sys.executable, "-m", "envspec", "check"],
+        cwd=sample_project,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert mod_check.returncode == 0
+    assert "All checks passed" in mod_check.stdout
+
 
 def test_cli_init_workflow_dry_run_force_and_secret_safety(
     tmp_path: Path,
