@@ -1,5 +1,6 @@
 # envspec
 
+[![CI](https://github.com/yanpefnsc/envspec/actions/workflows/ci.yml/badge.svg)](https://github.com/yanpefnsc/envspec/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#installation)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -30,6 +31,17 @@ Environment configuration silently drifts across repositories:
 - **CI-ready outputs**: Human-readable `text`, machine-readable `json`, and GitHub Actions `::error` / `::warning` annotations.
 
 ## Installation
+
+Install directly from GitHub (`v0.2.0`):
+
+```bash
+pip install "git+https://github.com/yanpefnsc/envspec.git@v0.2.0"
+# or isolated with pipx / uv:
+pipx install "git+https://github.com/yanpefnsc/envspec.git@v0.2.0"
+uv tool install "git+https://github.com/yanpefnsc/envspec.git@v0.2.0"
+```
+
+For local development and tests:
 
 ```bash
 pip install -e ".[dev]"
@@ -192,6 +204,16 @@ Add to `.pre-commit-config.yaml`:
 
 ```yaml
 repos:
+  - repo: https://github.com/yanpefnsc/envspec
+    rev: v0.2.0
+    hooks:
+      - id: envspec-check
+```
+
+Or use a local hook (`envspec-check` / `envspec-scan` from `.pre-commit-hooks.yaml`):
+
+```yaml
+repos:
   - repo: local
     hooks:
       - id: envspec-check
@@ -200,8 +222,6 @@ repos:
         language: system
         pass_filenames: false
 ```
-
-Or reference the included `.pre-commit-hooks.yaml` hooks (`envspec-check` and `envspec-scan`).
 
 ## Running Tests
 
