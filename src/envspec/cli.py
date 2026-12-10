@@ -10,7 +10,7 @@ from typing import Sequence
 from envspec import __version__
 from envspec.models import EnvFileNotFoundError, EnvSpecError, ExitCode
 from envspec.reporter import SUPPORTED_FORMATS, format_error_output, format_report
-from envspec.validator import load_config, run_check, run_scan, run_sync
+from envspec.validator import InitResult, SyncResult, load_config, run_check, run_init, run_scan, run_sync
 
 
 def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="envspec",
         description=(
-            "Audit .env files, .env.example templates, and Python source code "
+            "Audit .env files, .env.example templates, and Python/JS/TS source code "
             "for configuration drift, invalid types, placeholders, and secret leaks."
         ),
     )
@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     # check subcommand
     check_parser = subparsers.add_parser(
         "check",
-        help="Run full audit across .env, .env.example, rules, secrets, and Python AST.",
+        help="Run full audit across .env, .env.example, rules, secrets, and source code.",
     )
     _add_common_config_args(check_parser)
     check_parser.add_argument(
@@ -69,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         dest="src_paths",
         default=None,
-        help="Python file or directory to scan with AST (repeatable)",
+        help="Source file or directory to scan (repeatable)",
     )
     check_parser.add_argument(
         "--no-env",
@@ -84,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument(
         "--no-scan",
         action="store_true",
-        help="Skip Python AST source scanning",
+        help="Skip source code scanning",
     )
     check_parser.add_argument(
         "--allow-extra",
@@ -123,13 +123,13 @@ def build_parser() -> argparse.ArgumentParser:
     # scan subcommand
     scan_parser = subparsers.add_parser(
         "scan",
-        help="Scan Python source files via AST for environment variable usage.",
+        help="Scan Python and JS/TS source files for environment variable usage.",
     )
     scan_parser.add_argument(
         "paths",
         nargs="*",
         default=None,
-        help="Python files or directories to scan (default: config scan_paths or '.')",
+        help="Source files or directories to scan (default: config scan_paths or '.')",
     )
     _add_common_config_args(scan_parser)
     scan_parser.add_argument(
@@ -159,12 +159,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         dest="src_paths",
         default=None,
-        help="Python file or directory to scan when --include-scan is used (repeatable)",
+        help="Source file or directory to scan when --include-scan is used (repeatable)",
     )
     sync_parser.add_argument(
         "--include-scan",
         action="store_true",
-        help="Include environment keys discovered in Python source code",
+        help="Include environment keys discovered in scanned source code",
     )
     sync_parser.add_argument(
         "--target",
@@ -189,6 +189,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit with code 1 if target file is out of sync (no writes)",
     )
 
+    # init subcommand
+    init_parser = subparsers.add_parser(
+        "init",
+        help="Generate starter envspec.toml (and optional .env.example) from code and .env.example.",
+    )
+    init_parser.add_argument(
+        "--src",
+        action="append",
+        dest="src_paths",
+        default=None,
+        help="Source file or directory to scan (repeatable; default: '.')",
+    )
+    init_parser.add_argument(
+        "--output",
+        default="envspec.toml",
+        help="Output config path (default: envspec.toml)",
+    )
+    init_parser.add_argument(
+        "--example",
+        dest="example_path",
+        default=None,
+        help="Path to existing or output .env.example template (default: .env.example)",
+    )
+    init_parser.add_argument(
+        "--write-example",
+        action="store_true",
+        help="Also write a safe starter .env.example template using synthetic placeholders",
+    )
+    init_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing envspec.toml or .env.example",
+    )
+    init_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview generated files without writing to disk",
+    )
+    init_parser.add_argument(
+        "--format",
+        dest="fmt",
+        choices=SUPPORTED_FORMATS,
+        default="text",
+        help="Output format (default: text)",
+    )
+
     return parser
 
 
@@ -206,6 +252,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     base_dir = Path.cwd()
 
     try:
+        if args.command == "init":
+            if not str(args.output).strip():
+                raise EnvSpecError("Option --output must be a non-empty file path")
+            init_result: InitResult
+            init_result, report = run_init(
+                base_dir=base_dir,
+                scan_dirs=args.src_paths,
+                output_path=args.output,
+                example_path=args.example_path,
+                write_example=args.write_example,
+                force=args.force,
+                dry_run=args.dry_run,
+            )
+            print(format_report(report, fmt=fmt, init_result=init_result))
+            return report.exit_code()
+
         config = load_config(args.config_path, base_dir=base_dir)
 
         if args.command == "check":
@@ -246,6 +308,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "sync":
             if args.dry_run and args.check_only:
                 raise EnvSpecError("Options --dry-run and --check cannot be combined")
+            sync_result: SyncResult
             sync_result, report = run_sync(
                 config=config,
                 base_dir=base_dir,

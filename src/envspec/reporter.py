@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from envspec.models import AuditReport, Issue, Severity
 
 if TYPE_CHECKING:
-    from envspec.validator import SyncResult
+    from envspec.validator import InitResult, SyncResult
 
 SUPPORTED_FORMATS: tuple[str, ...] = ("text", "json", "github")
 
@@ -74,6 +74,7 @@ def _format_text_report(
     report: AuditReport,
     *,
     sync_result: SyncResult | None = None,
+    init_result: InitResult | None = None,
 ) -> str:
     lines: list[str] = []
 
@@ -86,7 +87,7 @@ def _format_text_report(
                         f"  - <dynamic> ({ref.access_kind}) at {ref.file}:{ref.line}: {ref.expression}"
                     )
                 else:
-                    if ref.access_kind == "os.environ[]":
+                    if ref.required or ref.access_kind == "os.environ[]":
                         default_tag = " [required]"
                     elif ref.has_default:
                         default_tag = " [default]"
@@ -96,7 +97,7 @@ def _format_text_report(
                         f"  - {ref.key} ({ref.access_kind}{default_tag}) at {ref.file}:{ref.line}"
                     )
         else:
-            lines.append("No environment variable references found in scanned Python files.")
+            lines.append("No environment variable references found in scanned source files.")
 
     if report.command == "sync" and sync_result is not None:
         lines.append(f"Sync target: {sync_result.target_path} (mode: to-{sync_result.target})")
@@ -113,6 +114,30 @@ def _format_text_report(
         elif report.metadata.get("dry_run"):
             lines.append("  Dry run: no files were modified.")
 
+    if report.command == "init" and init_result is not None:
+        lines.append(f"Init target: {init_result.output_path}")
+        if init_result.discovered_keys:
+            lines.append(
+                f"  Discovered ({len(init_result.discovered_keys)}): {', '.join(init_result.discovered_keys)}"
+            )
+        else:
+            lines.append("  Discovered (0): none")
+        lines.append(f"  Inferred rules: {init_result.rules_inferred}")
+        if init_result.dry_run:
+            lines.append("  Dry run: no files were modified.")
+            lines.append("")
+            lines.append(f"--- {init_result.output_path} ---")
+            lines.append(init_result.toml_preview.rstrip("\n"))
+            if init_result.example_path is not None:
+                lines.append("")
+                lines.append(f"--- {init_result.example_path} ---")
+                lines.append(init_result.example_preview.rstrip("\n"))
+        else:
+            if init_result.wrote_toml:
+                lines.append(f"  Wrote {init_result.output_path}.")
+            if init_result.wrote_example and init_result.example_path is not None:
+                lines.append(f"  Wrote {init_result.example_path}.")
+
     if report.issues:
         if lines:
             lines.append("")
@@ -127,7 +152,7 @@ def _format_text_report(
             lines.append(
                 "OK: All checks passed "
                 f"(env keys: {env_keys}, example keys: {example_keys}, "
-                f"Python files scanned: {files_scanned})."
+                f"source files scanned: {files_scanned})."
             )
         else:
             lines.append(
@@ -139,11 +164,11 @@ def _format_text_report(
         unique_count = len(literal_keys) if isinstance(literal_keys, list) else 0
         dynamic_count = report.metadata.get("dynamic_references", 0)
         lines.append(
-            f"\nSummary: scanned {files_scanned} Python file(s), "
+            f"\nSummary: scanned {files_scanned} source file(s), "
             f"{unique_count} unique key(s), {dynamic_count} dynamic lookup(s), "
             f"{report.error_count} error(s), {report.warning_count} warning(s)."
         )
-    elif report.command == "sync" and report.issues:
+    elif report.command in {"sync", "init"} and report.issues:
         lines.append(
             f"\nSummary: {report.error_count} error(s), {report.warning_count} warning(s)."
         )
@@ -180,10 +205,15 @@ def format_report(
     fmt: str = "text",
     *,
     sync_result: SyncResult | None = None,
+    init_result: InitResult | None = None,
 ) -> str:
     """Format an AuditReport in text, json, or github annotation format."""
     if fmt == "text":
-        return _format_text_report(report, sync_result=sync_result)
+        return _format_text_report(
+            report,
+            sync_result=sync_result,
+            init_result=init_result,
+        )
     if fmt == "json":
         return _format_json_report(report)
     if fmt == "github":

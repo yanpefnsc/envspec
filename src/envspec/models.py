@@ -21,8 +21,10 @@ DEFAULT_EXCLUDE_DIRS: frozenset[str] = frozenset(
         "env",
         "ENV",
         "node_modules",
+        ".next",
         "dist",
         "build",
+        "coverage",
         ".tox",
         ".nox",
         ".eggs",
@@ -121,7 +123,7 @@ class ParsedEnv:
 
 @dataclass(slots=True, frozen=True)
 class EnvRef:
-    """Reference to an environment variable found in Python source via AST."""
+    """Reference to an environment variable found in source code."""
 
     key: str | None
     file: str
@@ -131,6 +133,11 @@ class EnvRef:
     has_default: bool = False
     is_dynamic: bool = False
     expression: str | None = None
+    required: bool = False
+
+    def __post_init__(self) -> None:
+        if self.access_kind == "os.environ[]" and not self.required:
+            object.__setattr__(self, "required", True)
 
     def to_dict(self) -> dict[str, object]:
         """Convert reference to a JSON-serializable dictionary."""
@@ -143,12 +150,13 @@ class EnvRef:
             "has_default": self.has_default,
             "is_dynamic": self.is_dynamic,
             "expression": self.expression,
+            "required": self.required,
         }
 
 
 @dataclass(slots=True)
 class ScanResult:
-    """Aggregated result from AST scanning Python source files."""
+    """Aggregated result from scanning Python and JS/TS source files."""
 
     files_scanned: int = 0
     references: list[EnvRef] = field(default_factory=list)
@@ -161,11 +169,11 @@ class ScanResult:
 
     @property
     def required_keys(self) -> set[str]:
-        """Return keys accessed via strict indexing without fallback defaults."""
+        """Return keys accessed via strict indexing or required settings without defaults."""
         return {
             ref.key
             for ref in self.references
-            if ref.key is not None and ref.access_kind == "os.environ[]"
+            if ref.key is not None and (ref.required or ref.access_kind == "os.environ[]")
         }
 
     @property
