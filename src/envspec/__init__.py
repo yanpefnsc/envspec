@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 from envspec.ast_scanner import scan_paths, scan_python_file, scan_python_source
 from envspec.js_scanner import scan_js_file, scan_js_source, strip_js_comments
