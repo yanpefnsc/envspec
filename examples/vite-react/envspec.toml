@@ -1,0 +1,16 @@
+env_file = ".env"
+example_file = ".env.example"
+scan_paths = ["src"]
+
+[rules.VITE_API_URL]
+type = "url"
+required = true
+url_schemes = ["http", "https"]
+
+[rules.VITE_APP_NAME]
+type = "str"
+required = false
+
+[rules.VITE_ENABLE_ANALYTICS]
+type = "bool"
+required = false

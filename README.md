@@ -26,19 +26,19 @@ Environment configuration silently drifts across repositories:
 - **Starter config generation (`envspec init`)**: Discovers environment keys from code and existing `.env.example` (never copying raw `.env` values), infers starter rules (`int` for `*PORT*`, `bool` for `DEBUG`/`*_ENABLED`/`*_FLAG`, `url` for `*_URL`/`*_DSN`/`*_URI`/`*_WEBHOOK`, `required` + `non_placeholder` for sensitive keys or required lookups), and generates `envspec.toml` and optional `.env.example`.
 - **Schema & type validation**: Optional `envspec.toml`, `.envspec.json`, or `[tool.envspec]` in `pyproject.toml` supporting `required`, `int`, `float`, `bool`, `url`, `enum`, `min_length`, `pattern`, and `non_placeholder`.
 - **Secret leak detection**: Flags likely real provider tokens, private keys, embedded URL passwords, and high-entropy credential values accidentally placed in `.env.example` or repository files (with `# envspec:ignore` opt-out).
-- **Safe redaction by default**: Raw `.env` values and matched secret strings are never printed in text reports, JSON output, or GitHub Actions annotations.
+- **Safe redaction by default**: Raw `.env` values and matched secret strings are never printed in text reports, JSON output, GitHub Actions annotations, or SARIF 2.1.0 output.
 - **Safe template syncing**: `envspec sync` adds missing keys to `.env.example` using safe synthetic placeholders without ever copying secret values.
-- **CI-ready outputs**: Human-readable `text`, machine-readable `json`, and GitHub Actions `::error` / `::warning` annotations.
+- **CI-ready outputs**: Human-readable `text`, machine-readable `json`, GitHub Actions `::error` / `::warning` annotations, and SARIF `2.1.0` (`--format sarif`, `--sarif-out <path>`).
 
 ## Installation
 
-Install directly from GitHub (`v0.2.0`):
+Install directly from GitHub (`v0.3.0`):
 
 ```bash
-pip install "git+https://github.com/yanpefnsc/envspec.git@v0.2.0"
+pip install "git+https://github.com/yanpefnsc/envspec.git@v0.3.0"
 # or isolated with pipx / uv:
-pipx install "git+https://github.com/yanpefnsc/envspec.git@v0.2.0"
-uv tool install "git+https://github.com/yanpefnsc/envspec.git@v0.2.0"
+pipx install "git+https://github.com/yanpefnsc/envspec.git@v0.3.0"
+uv tool install "git+https://github.com/yanpefnsc/envspec.git@v0.3.0"
 ```
 
 For local development and tests:
@@ -190,6 +190,66 @@ Useful sync flags:
 - `--check`: Exit with code `1` if the target file is out of sync (useful in CI/pre-commit).
 - `--target env`: Populate missing keys from `.env.example` into `.env` while keeping sensitive keys blank.
 
+## GitHub Action & SARIF Code Scanning
+
+Use the composite GitHub Action (`action.yml`) in CI:
+
+```yaml
+- uses: actions/checkout@v4
+
+- name: Audit env config and secrets
+  uses: yanpefnsc/envspec@v0.3.0
+  with:
+    command: check
+    no-env: "true"
+    scan-secrets: "true"
+    format: github
+```
+
+To emit **SARIF 2.1.0** and upload findings to GitHub Code Scanning (requires `security-events: write` permission):
+
+```yaml
+- name: Run envspec with SARIF output
+  id: envspec
+  uses: yanpefnsc/envspec@v0.3.0
+  with:
+    command: check
+    no-env: "true"
+    scan-secrets: "true"
+    format: github
+    sarif-file: envspec.sarif
+    fail-on-error: "false"
+
+- name: Upload SARIF to GitHub Code Scanning
+  if: always() && steps.envspec.outputs.sarif-file != ''
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ${{ steps.envspec.outputs.sarif-file }}
+
+- name: Enforce audit status
+  if: steps.envspec.outputs.exit-code != '0'
+  run: exit "${{ steps.envspec.outputs.exit-code }}"
+```
+
+Or generate SARIF locally via CLI (`check` or `scan`):
+
+```bash
+envspec check --no-env --scan-secrets --format sarif --sarif-out envspec.sarif
+envspec scan --no-drift --secrets --format sarif src
+```
+
+## Runnable Examples (`examples/`)
+
+Two self-contained examples demonstrate `envspec` against Python (`BaseSettings` + `os.getenv`) and Vite/React (`import.meta.env.VITE_*`):
+
+```bash
+cd examples/fastapi-app && envspec check --no-env --scan-secrets
+# OK: All checks passed (env keys: 0, example keys: 5, source files scanned: 1).
+
+cd examples/vite-react && envspec check --no-env --scan-secrets
+# OK: All checks passed (env keys: 0, example keys: 3, source files scanned: 1).
+```
+
 ## Exit Codes
 
 | Code | Meaning |
@@ -205,7 +265,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/yanpefnsc/envspec
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: envspec-check
 ```
@@ -222,6 +282,10 @@ repos:
         language: system
         pass_filenames: false
 ```
+
+## PyPI Trusted Publishing
+
+Releases are automated in [.github/workflows/publish.yml](.github/workflows/publish.yml): on `release: [published]` (and `workflow_dispatch`), it builds the sdist and wheel via `python -m build`, validates distributions with `twine check dist/*`, and publishes via `pypa/gh-action-pypi-publish@release/v1` using OIDC (`permissions: id-token: write`) targeting the `pypi` GitHub environment once repository variable `ENABLE_PYPI_PUBLISH` is set to `'true'` (or when manually dispatched via `workflow_dispatch`).
 
 ## Running Tests
 

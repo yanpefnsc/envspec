@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Sequence
 
 from envspec import __version__
-from envspec.models import EnvFileNotFoundError, EnvSpecError, ExitCode
+from envspec.models import AuditReport, EnvFileNotFoundError, EnvSpecError, ExitCode
 from envspec.reporter import SUPPORTED_FORMATS, format_error_output, format_report
 from envspec.validator import InitResult, SyncResult, load_config, run_check, run_init, run_scan, run_sync
 
@@ -119,6 +119,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also scan source/config files under scan paths for leaked credentials",
     )
+    check_parser.add_argument(
+        "--sarif-out",
+        dest="sarif_out",
+        default=None,
+        help="Write SARIF 2.1.0 output to a file path",
+    )
 
     # scan subcommand
     scan_parser = subparsers.add_parser(
@@ -146,6 +152,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--secrets",
         action="store_true",
         help="Scan target paths for accidentally committed credential signatures",
+    )
+    scan_parser.add_argument(
+        "--sarif-out",
+        dest="sarif_out",
+        default=None,
+        help="Write SARIF 2.1.0 output to a file path",
     )
 
     # sync subcommand
@@ -238,6 +250,44 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_sarif_out(
+    sarif_content: str,
+    sarif_out: str,
+    *,
+    base_dir: Path,
+) -> None:
+    if not sarif_out.strip():
+        raise EnvSpecError("Option --sarif-out must be a non-empty file path")
+    target = Path(sarif_out)
+    if not target.is_absolute():
+        target = base_dir / target
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(sarif_content + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise EnvSpecError(f"Unable to write SARIF output to '{target}': {exc}") from exc
+
+
+def _emit_report(
+    report: AuditReport,
+    *,
+    fmt: str,
+    sarif_out: str | None,
+    base_dir: Path,
+) -> int:
+    sarif_payload: str | None = None
+    if sarif_out is not None:
+        sarif_payload = format_report(report, fmt="sarif")
+        _write_sarif_out(sarif_payload, sarif_out, base_dir=base_dir)
+    stdout_text = (
+        sarif_payload
+        if (fmt == "sarif" and sarif_payload is not None)
+        else format_report(report, fmt=fmt)
+    )
+    print(stdout_text)
+    return report.exit_code()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point returning process exit code (0, 1, or 2)."""
     parser = build_parser()
@@ -287,8 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 check_secrets=False if args.no_secret_check else None,
                 scan_repo_secrets=args.scan_secrets,
             )
-            print(format_report(report, fmt=fmt))
-            return report.exit_code()
+            return _emit_report(report, fmt=fmt, sarif_out=args.sarif_out, base_dir=base_dir)
 
         if args.command == "scan":
             scan_targets = args.paths if args.paths else list(config.scan_paths)
@@ -302,8 +351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 strict_dynamic=args.strict_dynamic,
                 scan_secrets=args.secrets,
             )
-            print(format_report(report, fmt=fmt))
-            return report.exit_code()
+            return _emit_report(report, fmt=fmt, sarif_out=args.sarif_out, base_dir=base_dir)
 
         if args.command == "sync":
             if args.dry_run and args.check_only:

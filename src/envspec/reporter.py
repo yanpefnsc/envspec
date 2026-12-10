@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from envspec.models import AuditReport, Issue, Severity
@@ -10,7 +12,168 @@ from envspec.models import AuditReport, Issue, Severity
 if TYPE_CHECKING:
     from envspec.validator import InitResult, SyncResult
 
-SUPPORTED_FORMATS: tuple[str, ...] = ("text", "json", "github")
+SUPPORTED_FORMATS: tuple[str, ...] = ("text", "json", "github", "sarif")
+SARIF_SCHEMA_URI = (
+    "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json"
+)
+SARIF_VERSION = "2.1.0"
+ENVSPEC_INFO_URI = "https://github.com/yanpefnsc/envspec"
+
+
+@dataclass(frozen=True, slots=True)
+class _SarifRuleMeta:
+    name: str
+    short_description: str
+    default_level: str = "error"
+    tags: tuple[str, ...] = ("configuration",)
+
+
+_SARIF_RULE_METADATA: dict[str, _SarifRuleMeta] = {
+    "POTENTIAL_SECRET": _SarifRuleMeta(
+        name="PotentialSecret",
+        short_description="Potential secret or credential detected in repository or template file.",
+        default_level="error",
+        tags=("security", "secrets"),
+    ),
+    "PLACEHOLDER_IN_ENV": _SarifRuleMeta(
+        name="PlaceholderInEnv",
+        short_description="Template placeholder value found in runtime .env file.",
+        default_level="error",
+        tags=("configuration", "dotenv"),
+    ),
+    "REQUIRED_MISSING": _SarifRuleMeta(
+        name="RequiredMissing",
+        short_description="Required environment variable is missing from .env.",
+        default_level="error",
+        tags=("configuration", "dotenv"),
+    ),
+    "REQUIRED_EMPTY": _SarifRuleMeta(
+        name="RequiredEmpty",
+        short_description="Required environment variable has an empty value.",
+        default_level="error",
+        tags=("configuration", "dotenv"),
+    ),
+    "MISSING_IN_ENV": _SarifRuleMeta(
+        name="MissingInEnv",
+        short_description="Variable declared in .env.example is missing from .env.",
+        default_level="error",
+        tags=("configuration", "drift"),
+    ),
+    "EXTRA_IN_ENV": _SarifRuleMeta(
+        name="ExtraInEnv",
+        short_description="Variable present in .env is not documented in .env.example.",
+        default_level="error",
+        tags=("configuration", "drift"),
+    ),
+    "UNDECLARED_IN_EXAMPLE": _SarifRuleMeta(
+        name="UndeclaredInExample",
+        short_description="Environment variable referenced in source code is missing from .env.example.",
+        default_level="error",
+        tags=("configuration", "drift"),
+    ),
+    "UNDECLARED_IN_ENV": _SarifRuleMeta(
+        name="UndeclaredInEnv",
+        short_description="Required environment variable referenced in source code is missing from .env.",
+        default_level="error",
+        tags=("configuration", "drift"),
+    ),
+    "UNREFERENCED_VAR": _SarifRuleMeta(
+        name="UnreferencedVar",
+        short_description="Declared environment variable is not referenced in scanned source code.",
+        default_level="warning",
+        tags=("configuration", "maintainability"),
+    ),
+    "DYNAMIC_ENV_ACCESS": _SarifRuleMeta(
+        name="DynamicEnvAccess",
+        short_description="Dynamic environment variable lookup cannot be verified statically.",
+        default_level="error",
+        tags=("configuration", "static-analysis"),
+    ),
+    "INVALID_INT": _SarifRuleMeta(
+        name="InvalidInt",
+        short_description="Environment variable value is not a valid integer.",
+        default_level="error",
+        tags=("configuration", "schema"),
+    ),
+    "INVALID_FLOAT": _SarifRuleMeta(
+        name="InvalidFloat",
+        short_description="Environment variable value is not a valid finite float.",
+        default_level="error",
+        tags=("configuration", "schema"),
+    ),
+    "INVALID_BOOL": _SarifRuleMeta(
+        name="InvalidBool",
+        short_description="Environment variable value is not a valid boolean.",
+        default_level="error",
+        tags=("configuration", "schema"),
+    ),
+    "INVALID_URL": _SarifRuleMeta(
+        name="InvalidUrl",
+        short_description="Environment variable value is not a valid URL.",
+        default_level="error",
+        tags=("configuration", "schema"),
+    ),
+    "INVALID_ENUM": _SarifRuleMeta(
+        name="InvalidEnum",
+        short_description="Environment variable value is not in the allowed enum set.",
+        default_level="error",
+        tags=("configuration", "schema"),
+    ),
+    "MIN_LENGTH_VIOLATION": _SarifRuleMeta(
+        name="MinLengthViolation",
+        short_description="Environment variable value does not meet minimum length.",
+        default_level="error",
+        tags=("configuration", "schema"),
+    ),
+    "PATTERN_MISMATCH": _SarifRuleMeta(
+        name="PatternMismatch",
+        short_description="Environment variable value does not match required regex pattern.",
+        default_level="error",
+        tags=("configuration", "schema"),
+    ),
+    "MALFORMED_LINE": _SarifRuleMeta(
+        name="MalformedLine",
+        short_description="Malformed line in environment file.",
+        default_level="error",
+        tags=("configuration", "syntax"),
+    ),
+    "UNTERMINATED_QUOTE": _SarifRuleMeta(
+        name="UnterminatedQuote",
+        short_description="Unterminated quoted value in environment file.",
+        default_level="error",
+        tags=("configuration", "syntax"),
+    ),
+    "INVALID_KEY_NAME": _SarifRuleMeta(
+        name="InvalidKeyName",
+        short_description="Invalid environment variable identifier.",
+        default_level="error",
+        tags=("configuration", "syntax"),
+    ),
+    "DUPLICATE_KEY": _SarifRuleMeta(
+        name="DuplicateKey",
+        short_description="Duplicate environment variable key in the same file.",
+        default_level="error",
+        tags=("configuration", "syntax"),
+    ),
+    "PYTHON_SYNTAX_ERROR": _SarifRuleMeta(
+        name="PythonSyntaxError",
+        short_description="Python source file could not be parsed for environment lookups.",
+        default_level="error",
+        tags=("static-analysis", "syntax"),
+    ),
+    "FILE_READ_ERROR": _SarifRuleMeta(
+        name="FileReadError",
+        short_description="Target source file could not be read or decoded as UTF-8.",
+        default_level="error",
+        tags=("static-analysis",),
+    ),
+    "SYNC_OUT_OF_SYNC": _SarifRuleMeta(
+        name="SyncOutOfSync",
+        short_description="Environment template or file is out of sync.",
+        default_level="error",
+        tags=("configuration", "drift"),
+    ),
+}
 
 
 def redact_value(value: str | None) -> str:
@@ -200,6 +363,109 @@ def _format_github_report(report: AuditReport) -> str:
     return "\n".join(format_github_issue(issue) for issue in report.issues)
 
 
+def _sarif_level(severity: Severity) -> str:
+    if severity == Severity.ERROR:
+        return "error"
+    if severity == Severity.WARNING:
+        return "warning"
+    return "note"
+
+
+def _code_to_pascal_name(code: str) -> str:
+    parts = [part for part in code.replace("-", "_").split("_") if part]
+    return "".join(part.capitalize() for part in parts) or code
+
+
+def _sarif_rule_descriptor(code: str, fallback_level: str) -> dict[str, object]:
+    meta = _SARIF_RULE_METADATA.get(code)
+    if meta is not None:
+        return {
+            "id": code,
+            "name": meta.name,
+            "shortDescription": {"text": meta.short_description},
+            "defaultConfiguration": {"level": meta.default_level},
+            "helpUri": ENVSPEC_INFO_URI,
+            "properties": {"tags": list(meta.tags)},
+        }
+    return {
+        "id": code,
+        "name": _code_to_pascal_name(code),
+        "shortDescription": {"text": f"envspec audit rule {code}."},
+        "defaultConfiguration": {"level": fallback_level},
+        "helpUri": ENVSPEC_INFO_URI,
+    }
+
+
+def _sarif_artifact_location(file_path: str) -> dict[str, str]:
+    normalized = file_path.replace("\\", "/")
+    if normalized.startswith("./"):
+        normalized = normalized[2:]
+    path_obj = Path(file_path)
+    is_drive_abs = len(normalized) >= 2 and normalized[1] == ":" and normalized[0].isalpha()
+    if path_obj.is_absolute() or normalized.startswith("/") or is_drive_abs:
+        try:
+            return {"uri": path_obj.resolve().as_uri()}
+        except ValueError:
+            return {"uri": normalized}
+    return {"uri": normalized, "uriBaseId": "%SRCROOT%"}
+
+
+def _format_sarif_report(report: AuditReport) -> str:
+    from envspec import __version__
+
+    rules: list[dict[str, object]] = []
+    rule_index_by_id: dict[str, int] = {}
+    results: list[dict[str, object]] = []
+
+    for issue in report.issues:
+        level = _sarif_level(issue.severity)
+        if issue.code not in rule_index_by_id:
+            rule_index_by_id[issue.code] = len(rules)
+            rules.append(_sarif_rule_descriptor(issue.code, level))
+
+        msg = f"[{issue.key}] {issue.message}" if issue.key else issue.message
+        if issue.hint:
+            msg = f"{msg} ({issue.hint})"
+
+        result_entry: dict[str, object] = {
+            "ruleId": issue.code,
+            "ruleIndex": rule_index_by_id[issue.code],
+            "level": level,
+            "message": {"text": msg},
+        }
+        if issue.file:
+            start_line = issue.line if (issue.line is not None and issue.line >= 1) else 1
+            result_entry["locations"] = [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": _sarif_artifact_location(issue.file),
+                        "region": {"startLine": start_line},
+                    }
+                }
+            ]
+        results.append(result_entry)
+
+    sarif_payload: dict[str, object] = {
+        "$schema": SARIF_SCHEMA_URI,
+        "version": SARIF_VERSION,
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "envspec",
+                        "version": __version__,
+                        "semanticVersion": __version__,
+                        "informationUri": ENVSPEC_INFO_URI,
+                        "rules": rules,
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(sarif_payload, indent=2)
+
+
 def format_report(
     report: AuditReport,
     fmt: str = "text",
@@ -207,7 +473,7 @@ def format_report(
     sync_result: SyncResult | None = None,
     init_result: InitResult | None = None,
 ) -> str:
-    """Format an AuditReport in text, json, or github annotation format."""
+    """Format an AuditReport in text, json, github, or sarif format."""
     if fmt == "text":
         return _format_text_report(
             report,
@@ -218,6 +484,8 @@ def format_report(
         return _format_json_report(report)
     if fmt == "github":
         return _format_github_report(report)
+    if fmt == "sarif":
+        return _format_sarif_report(report)
     raise ValueError(f"Unsupported output format: {fmt}")
 
 

@@ -1,0 +1,26 @@
+env_file = ".env"
+example_file = ".env.example"
+scan_paths = ["."]
+
+[rules.APP_PORT]
+type = "int"
+required = false
+
+[rules.APP_DEBUG]
+type = "bool"
+required = false
+
+[rules.APP_DATABASE_URL]
+type = "url"
+required = true
+url_schemes = ["postgres", "postgresql", "sqlite"]
+
+[rules.APP_SECRET_KEY]
+type = "str"
+required = true
+min_length = 16
+non_placeholder = true
+
+[rules.LOG_LEVEL]
+type = "enum"
+enum = ["debug", "info", "warning", "error"]
