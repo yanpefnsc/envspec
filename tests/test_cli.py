@@ -129,3 +129,113 @@ def test_cli_subprocess_entrypoint(sample_project: Path) -> None:
     )
     assert proc.returncode == 0
     assert "All checks passed" in proc.stdout
+
+
+def test_cli_init_workflow_dry_run_force_and_secret_safety(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sentinel = "SYNTHETIC_ENV_SECRET_DO_NOT_LEAK"
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "settings.py").write_text(
+        "\n".join(
+            [
+                "from pydantic_settings import BaseSettings",
+                "",
+                "class Settings(BaseSettings):",
+                "    PORT: int = 8000",
+                "    API_KEY: str",
+                "    DEBUG: bool = False",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (src_dir / "client.ts").write_text(
+        "export const api = import.meta.env.VITE_API_URL;\n"
+        "export const dev = import.meta.env.DEV;\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        f"PORT=9000\nAPI_KEY={sentinel}\nDEBUG=true\nVITE_API_URL=https://api.example.test\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    # Dry-run writes nothing and previews both files in text mode
+    assert main(["init", "--src", "src", "--write-example", "--dry-run"]) == 0
+    dry_out = capsys.readouterr().out
+    assert "Dry run: no files were modified." in dry_out
+    assert "[rules.API_KEY]" in dry_out
+    assert "--- .env.example ---" in dry_out
+    assert sentinel not in dry_out
+    assert not (tmp_path / "envspec.toml").exists()
+    assert not (tmp_path / ".env.example").exists()
+
+    # JSON dry-run output works cleanly
+    assert main(["init", "--src", "src", "--dry-run", "--format", "json"]) == 0
+    dry_json = json.loads(capsys.readouterr().out)
+    assert dry_json["command"] == "init"
+    assert dry_json["status"] == "passed"
+    assert dry_json["metadata"]["rules_inferred"] == 4
+    assert sentinel not in dry_json["metadata"]["toml_preview"]
+
+    # Normal init writes envspec.toml and .env.example cleanly
+    assert main(["init", "--src", "src", "--write-example"]) == 0
+    init_out = capsys.readouterr().out
+    assert "Wrote envspec.toml." in init_out
+    assert "Wrote .env.example." in init_out
+    assert (tmp_path / "envspec.toml").exists()
+    assert (tmp_path / ".env.example").exists()
+    assert sentinel not in (tmp_path / "envspec.toml").read_text(encoding="utf-8")
+    assert sentinel not in (tmp_path / ".env.example").read_text(encoding="utf-8")
+
+    # Running init again without --force returns exit 2 and leaves files unchanged
+    (tmp_path / "envspec.toml").write_text("# sentinel-keep\n", encoding="utf-8")
+    assert main(["init", "--src", "src"]) == 2
+    err_out = capsys.readouterr().err
+    assert "--force" in err_out
+    assert (tmp_path / "envspec.toml").read_text(encoding="utf-8") == "# sentinel-keep\n"
+
+    # Running init --write-example without --force fails exit 2 when .env.example exists
+    assert main(["init", "--src", "src", "--output", "alt.toml", "--write-example"]) == 2
+    err_out_ex = capsys.readouterr().err
+    assert "--force" in err_out_ex
+    assert not (tmp_path / "alt.toml").exists()
+
+    # --force overwrites cleanly and generated config + example pass envspec check
+    assert main(["init", "--src", "src", "--write-example", "--force"]) == 0
+    capsys.readouterr()
+    assert main(["check", "--no-env", "--scan-secrets"]) == 0
+    check_out = capsys.readouterr().out
+    assert "All checks passed" in check_out
+
+    # Invalid empty --output exits 2
+    assert main(["init", "--output", "   "]) == 2
+    capsys.readouterr()
+
+
+def test_cli_scan_basesettings_and_jsts_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "cfg.py").write_text(
+        "from pydantic_settings import BaseSettings\nclass S(BaseSettings):\n    SECRET_KEY: str\n    PORT: int = 8000\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app.ts").write_text(
+        'const url = process.env.API_URL;\nconst tok = Deno.env.get("DENO_TOKEN");\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["scan", "--no-drift", "."]) == 0
+    out = capsys.readouterr().out
+    assert "SECRET_KEY (BaseSettings [required])" in out
+    assert "PORT (BaseSettings [default])" in out
+    assert "API_URL (process.env [no-default])" in out
+    assert "DENO_TOKEN (Deno.env.get [no-default])" in out
+    assert "scanned 2 source file(s), 4 unique key(s)" in out

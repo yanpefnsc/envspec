@@ -4,12 +4,12 @@
 [![Zero Runtime Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#installation)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Zero-dependency CLI and Python library for auditing `.env` files, `.env.example` templates, and Python source code before deployment or CI.**
+**Zero-dependency CLI and Python library for auditing `.env` files, `.env.example` templates, and Python / JS / TS source code before deployment or CI.**
 
 ## The Problem
 
 Environment configuration silently drifts across repositories:
-- A developer adds `os.environ["STRIPE_KEY"]` in Python without updating `.env.example` or `.env`.
+- A developer adds `os.environ["STRIPE_KEY"]`, a Pydantic `BaseSettings` field, or `process.env.STRIPE_KEY` without updating `.env.example` or `.env`.
 - Template placeholders (`changeme`, `<your-token>`) sneak into runtime `.env` files.
 - Invalid types (`PORT=abc`, broken URLs, invalid enum modes) only surface after deployment.
 - Real API keys or database credentials get accidentally pasted into `.env.example`.
@@ -20,7 +20,9 @@ Environment configuration silently drifts across repositories:
 ## Features
 
 - **Robust `.env` parser**: Supports single/double quotes, escapes, multiline quoted values, `export ` prefixes, `#` inline comments, UTF-8 BOM handling, duplicate key detection, and malformed-line diagnostics.
-- **Python AST scanner**: Finds `os.environ[...]`, `os.environ.get(...)`, `os.getenv(...)`, `os.environ.pop(...)`, `os.environ.setdefault(...)`, `"KEY" in os.environ`, import aliases, and dynamic lookups.
+- **Python AST & Pydantic `BaseSettings` scanner**: Finds `os.environ[...]`, `os.environ.get(...)`, `os.getenv(...)`, `os.environ.pop(...)`, `os.environ.setdefault(...)`, `"KEY" in os.environ`, import aliases, dynamic lookups, and `BaseSettings` classes (`BaseSettings`, `pydantic_settings.BaseSettings`, `pydantic.BaseSettings`) with `env_prefix` (`SettingsConfigDict`, `Config`, or `env_prefix = ...`), `Field(alias=...)` / `validation_alias`, and required-field detection (excluding `ClassVar`, `model_config`, `_...` private attrs, and `@property`/methods).
+- **JavaScript / TypeScript scanner**: Scans `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs` files (skipping `node_modules`, `.next`, `dist`, `build`, `coverage`, `.git`, `.venv`) for `process.env.KEY`, `process.env["KEY"]`, `process.env['KEY']`, `import.meta.env.KEY`, `Deno.env.get("KEY")`, destructuring, and dynamic `process.env[expr]`, stripping `//` and `/*...*/` comments safely without breaking URLs in string literals. Ignores `import.meta.env` runtime intrinsics (`MODE`, `BASE_URL`, `PROD`, `DEV`, `SSR`); `process.env.NODE_ENV` is reported normally (add `"NODE_ENV"` to `ignore_keys` if intentionally omitted from `.env.example`).
+- **Starter config generation (`envspec init`)**: Discovers environment keys from code and existing `.env.example` (never copying raw `.env` values), infers starter rules (`int` for `*PORT*`, `bool` for `DEBUG`/`*_ENABLED`/`*_FLAG`, `url` for `*_URL`/`*_DSN`/`*_URI`/`*_WEBHOOK`, `required` + `non_placeholder` for sensitive keys or required lookups), and generates `envspec.toml` and optional `.env.example`.
 - **Schema & type validation**: Optional `envspec.toml`, `.envspec.json`, or `[tool.envspec]` in `pyproject.toml` supporting `required`, `int`, `float`, `bool`, `url`, `enum`, `min_length`, `pattern`, and `non_placeholder`.
 - **Secret leak detection**: Flags likely real provider tokens, private keys, embedded URL passwords, and high-entropy credential values accidentally placed in `.env.example` or repository files (with `# envspec:ignore` opt-out).
 - **Safe redaction by default**: Raw `.env` values and matched secret strings are never printed in text reports, JSON output, or GitHub Actions annotations.
@@ -68,7 +70,7 @@ envspec check
 
 ## Verified CLI Examples
 
-### 1. Audit `.env`, `.env.example`, rules, and Python AST (`envspec check`)
+### 1. Audit `.env`, `.env.example`, rules, and source code (`envspec check`)
 
 ```text
 $ envspec check
@@ -81,8 +83,8 @@ $ envspec check
   hint: Replace the placeholder with a real runtime value.
 [ERROR] src/app.py:6 (API_KEY) [UNDECLARED_IN_EXAMPLE]: Code reads 'API_KEY' (os.environ.get) which is not declared in .env.example
   hint: Add 'API_KEY' to .env.example.
-[WARNING] .env:5 (LEGACY_FLAG) [UNREFERENCED_VAR]: Variable 'LEGACY_FLAG' in .env is not referenced in scanned Python code
-  hint: Remove unused 'LEGACY_FLAG' or add to ignore_keys if used outside Python.
+[WARNING] .env:5 (LEGACY_FLAG) [UNREFERENCED_VAR]: Variable 'LEGACY_FLAG' in .env is not referenced in scanned source code
+  hint: Remove unused 'LEGACY_FLAG' or add to ignore_keys if used outside source code.
 
 Summary: 5 error(s), 1 warning(s).
 ```
@@ -93,27 +95,76 @@ In CI environments without a `.env` file, audit `.env.example` and source code u
 envspec check --no-env --format github
 ```
 
-### 2. Scan Python source code (`envspec scan`)
+### 2. Scan Python (`BaseSettings`) and JS/TS source code (`envspec scan`)
 
 ```text
-$ envspec scan src
+$ envspec scan --no-drift src
 Discovered environment variable references:
-  - PORT (os.environ[] [required]) at src/app.py:3
-  - DEBUG (os.getenv [default]) at src/app.py:4
-  - DATABASE_URL (os.environ[] [required]) at src/app.py:5
-  - API_KEY (os.environ.get [no-default]) at src/app.py:6
+  - VITE_API_URL (import.meta.env [no-default]) at src/client.ts:1
+  - NODE_ENV (process.env [default]) at src/client.ts:3
+  - APP_PORT (BaseSettings [default]) at src/settings.py:5
+  - APP_DATABASE_URL (BaseSettings [required]) at src/settings.py:6
+  - APP_DEBUG (BaseSettings [default]) at src/settings.py:7
 
-[ERROR] src/app.py:6 (API_KEY) [UNDECLARED_IN_EXAMPLE]: Code reads 'API_KEY' (os.environ.get) which is not declared in .env.example
-
-Summary: scanned 1 Python file(s), 4 unique key(s), 0 dynamic lookup(s), 1 error(s), 0 warning(s).
+Summary: scanned 2 source file(s), 5 unique key(s), 0 dynamic lookup(s), 0 error(s), 0 warning(s).
 ```
 
 Useful scan flags:
-- `--no-drift`: Inventory AST references without comparing against `.env` / `.env.example`.
-- `--strict-dynamic`: Fail when dynamic keys (e.g. `os.getenv(name)`) are encountered.
+- `--no-drift`: Inventory references without comparing against `.env` / `.env.example`.
+- `--strict-dynamic`: Fail when dynamic keys (e.g. `os.getenv(name)` or `process.env[name]`) are encountered.
 - `--secrets`: Scan target paths for accidentally committed credential signatures.
 
-### 3. Synchronize `.env.example` safely (`envspec sync`)
+### 3. Initialize starter config (`envspec init`)
+
+```text
+$ envspec init --src src --write-example --dry-run
+Init target: envspec.toml
+  Discovered (5): APP_DATABASE_URL, APP_DEBUG, APP_PORT, NODE_ENV, VITE_API_URL
+  Inferred rules: 5
+  Dry run: no files were modified.
+
+--- envspec.toml ---
+# Generated by envspec init
+env_file = ".env"
+example_file = ".env.example"
+scan_paths = ["src"]
+
+[rules.APP_DATABASE_URL]
+type = "url"
+required = true
+non_placeholder = true
+
+[rules.APP_DEBUG]
+type = "bool"
+required = false
+
+[rules.APP_PORT]
+type = "int"
+required = false
+
+[rules.NODE_ENV]
+required = false
+
+[rules.VITE_API_URL]
+type = "url"
+required = false
+
+--- .env.example ---
+# Generated by envspec init
+APP_DATABASE_URL=https://localhost:8000
+APP_DEBUG=false
+APP_PORT=8000
+NODE_ENV=<node_env>
+VITE_API_URL=https://localhost:8000
+```
+
+Useful init flags:
+- `--output PATH`: Write TOML config to a custom path (default: `envspec.toml`).
+- `--write-example`: Also generate a safe starter `.env.example` using synthetic placeholders.
+- `--dry-run`: Preview generated files without writing to disk.
+- `--force`: Allow overwriting existing `envspec.toml` or `.env.example` (exits with code `2` otherwise).
+
+### 4. Synchronize `.env.example` safely (`envspec sync`)
 
 ```text
 $ envspec sync --include-scan
@@ -131,9 +182,9 @@ Useful sync flags:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Clean — all checks passed or sync succeeded |
+| `0` | Clean — all checks passed or `init` / `sync` succeeded |
 | `1` | Audit issues found (drift, rule violations, secret leaks, or `--check` out of sync) |
-| `2` | Usage error, missing input file, unreadable UTF-8 file, or invalid configuration schema |
+| `2` | Usage error, missing input file, existing `init` target without `--force`, unreadable UTF-8 file, or invalid configuration schema |
 
 ## Pre-commit Integration
 

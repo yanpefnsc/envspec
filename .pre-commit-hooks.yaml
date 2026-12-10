@@ -1,6 +1,6 @@
 - id: envspec-check
   name: envspec check
-  description: Audit .env, .env.example, and Python source files for configuration drift, schema rules, and secret leaks.
+  description: Audit .env, .env.example, and Python/JS/TS source files for configuration drift, schema rules, and secret leaks.
   entry: envspec check
   language: python
   pass_filenames: false
@@ -8,8 +8,8 @@
 
 - id: envspec-scan
   name: envspec scan
-  description: Scan Python source files for environment variable usage and accidental credential leaks.
+  description: Scan Python/JS/TS source files for environment variable usage and accidental credential leaks.
   entry: envspec scan --secrets
   language: python
-  types: [python]
+  files: \.(py|js|jsx|ts|tsx|mjs|cjs)$
   pass_filenames: true

@@ -119,3 +119,155 @@ def test_scan_single_file_missing(tmp_path: Path) -> None:
     res = scan_python_file(tmp_path / "nope.py", base_dir=tmp_path)
     assert res.files_scanned == 0
     assert res.issues[0].code == "FILE_READ_ERROR"
+
+
+def test_scan_basesettings_required_and_optional_fields() -> None:
+    source = """
+from pydantic_settings import BaseSettings
+from pydantic import Field
+
+class Settings(BaseSettings):
+    DATABASE_URL: str
+    API_KEY: str = Field(...)
+    SECRET_TOKEN: str = Field()
+    AUTH_TOKEN: str = Field(default=...)
+    SIGNING_KEY: str = Field(min_length=16, description="Signing key")
+
+    PORT: int = 8000
+    DEBUG: bool = False
+    OPTIONAL_NOTE: str | None = None
+    DEFAULT_POS: str = Field("abc")
+    DEFAULT_KW: str = Field(default="xyz")
+    DEFAULT_NONE_KW: str | None = Field(default=None)
+    TAGS: list[str] = Field(default_factory=list)
+"""
+    result = scan_python_source(source, file_label="settings.py")
+    assert result.issues == []
+    by_key = {ref.key: ref for ref in result.references if ref.key is not None}
+
+    expected_required = {"DATABASE_URL", "API_KEY", "SECRET_TOKEN", "AUTH_TOKEN", "SIGNING_KEY"}
+    expected_optional = {
+        "PORT",
+        "DEBUG",
+        "OPTIONAL_NOTE",
+        "DEFAULT_POS",
+        "DEFAULT_KW",
+        "DEFAULT_NONE_KW",
+        "TAGS",
+    }
+    assert set(by_key.keys()) == expected_required | expected_optional
+    assert result.required_keys == expected_required
+
+    for key in expected_required:
+        assert by_key[key].access_kind == "BaseSettings"
+        assert by_key[key].required is True
+        assert by_key[key].has_default is False
+
+    for key in expected_optional:
+        assert by_key[key].access_kind == "BaseSettings"
+        assert by_key[key].required is False
+        assert by_key[key].has_default is True
+
+
+def test_scan_basesettings_import_variants_and_exclusions() -> None:
+    source = """
+import os
+from typing import Annotated, ClassVar
+import typing
+import pydantic_settings as ps
+import pydantic
+from pydantic import PrivateAttr
+
+class BaseCfg(ps.BaseSettings):
+    BASE_KEY: str
+
+class AppCfg(BaseCfg):
+    model_config = ps.SettingsConfigDict(env_file=".env")
+    APP_PORT: int = 9000
+    CONST_A: ClassVar[int] = 1
+    CONST_B: typing.ClassVar[str] = "ignored"
+    CONST_C: Annotated[ClassVar[int], "meta"] = 2
+    _private_field: str = "hidden"
+    internal_attr: str = PrivateAttr(default="hidden")
+
+    @property
+    def computed_value(self) -> str:
+        local_annotated: int = 42
+        return os.getenv("FROM_METHOD", str(local_annotated))
+
+    def helper(self) -> None:
+        temp_var: str = "ignore_me"
+
+class LegacyCfg(pydantic.BaseSettings):
+    LEGACY_FLAG: bool = False
+"""
+    result = scan_python_source(source, file_label="cfg.py")
+    assert result.issues == []
+    by_key = {ref.key: ref for ref in result.references if ref.key is not None}
+
+    assert set(by_key.keys()) == {"BASE_KEY", "APP_PORT", "FROM_METHOD", "LEGACY_FLAG"}
+    assert by_key["BASE_KEY"].required is True
+    assert by_key["APP_PORT"].required is False
+    assert by_key["FROM_METHOD"].access_kind == "os.getenv"
+    assert by_key["LEGACY_FLAG"].access_kind == "BaseSettings"
+
+
+def test_scan_basesettings_env_prefix_case_and_aliases() -> None:
+    source = """
+from typing import Annotated
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class DictPrefixSettings(BaseSettings):
+    model_config = {"env_prefix": "DICT_"}
+    host: str = "localhost"
+
+class ConfigClassSettings(BaseSettings):
+    port: int = 8080
+    class Config:
+        env_prefix = "V1_"
+
+class DirectPrefixSettings(BaseSettings):
+    env_prefix = "DIRECT_"
+    debug: bool = False
+
+class PrefixedAliasSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="APP_")
+    db_url: str
+    custom_port: int = Field(default=5432, alias="SERVICE_PORT")
+    auth_token: str = Field(validation_alias="AUTH_BEARER_TOKEN")
+    annotated_secret: Annotated[str, Field(alias="ANNOTATED_SECRET")]
+    multi_key: str = Field(validation_alias=AliasChoices("PRIMARY_TOKEN", "SECONDARY_TOKEN"))
+
+class InheritedPrefixSettings(PrefixedAliasSettings):
+    extra_flag: bool = True
+
+class CaseSensitiveSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="svc_", case_sensitive=True)
+    MixedCase: str
+"""
+    result = scan_python_source(source, file_label="prefixes.py")
+    assert result.issues == []
+    by_key = {ref.key: ref for ref in result.references if ref.key is not None}
+
+    assert set(by_key.keys()) == {
+        "DICT_HOST",
+        "V1_PORT",
+        "DIRECT_DEBUG",
+        "APP_DB_URL",
+        "SERVICE_PORT",
+        "AUTH_BEARER_TOKEN",
+        "ANNOTATED_SECRET",
+        "PRIMARY_TOKEN",
+        "SECONDARY_TOKEN",
+        "APP_EXTRA_FLAG",
+        "svc_MixedCase",
+    }
+    assert by_key["APP_DB_URL"].required is True
+    assert by_key["SERVICE_PORT"].required is False
+    assert by_key["AUTH_BEARER_TOKEN"].required is True
+    assert by_key["ANNOTATED_SECRET"].required is True
+    assert by_key["PRIMARY_TOKEN"].required is True
+    assert by_key["SECONDARY_TOKEN"].required is True
+    assert by_key["APP_EXTRA_FLAG"].required is False
+    assert by_key["svc_MixedCase"].required is True
