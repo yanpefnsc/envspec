@@ -1,0 +1,164 @@
+name: "envspec"
+description: "Zero-dependency audit for .env files, .env.example templates, Python/JS/TS env lookups, and leaked credentials."
+author: "Leonardo Damaceno"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  command:
+    description: "envspec subcommand to run ('check' or 'scan')"
+    required: false
+    default: "check"
+  src:
+    description: "Source file or directory to scan"
+    required: false
+    default: "."
+  env:
+    description: "Path to runtime .env file"
+    required: false
+    default: ".env"
+  example:
+    description: "Path to .env.example template"
+    required: false
+    default: ".env.example"
+  config:
+    description: "Optional path to envspec.toml, .envspec.json, or pyproject.toml"
+    required: false
+    default: ""
+  format:
+    description: "Output format ('text', 'json', 'github', or 'sarif')"
+    required: false
+    default: "github"
+  no-env:
+    description: "Skip .env file validation when running check (recommended in CI)"
+    required: false
+    default: "true"
+  scan-secrets:
+    description: "Scan target source and config files for leaked credentials"
+    required: false
+    default: "true"
+  sarif-file:
+    description: "Optional file path to write SARIF 2.1.0 output"
+    required: false
+    default: ""
+  fail-on-error:
+    description: "Fail the step when envspec exits with a non-zero status code"
+    required: false
+    default: "true"
+
+outputs:
+  exit-code:
+    description: "Process exit code returned by envspec (0, 1, or 2)"
+    value: ${{ steps.run-envspec.outputs.exit-code }}
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 file, if written"
+    value: ${{ steps.run-envspec.outputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install envspec
+      shell: bash
+      run: pip install "${{ github.action_path }}"
+
+    - name: Run envspec
+      id: run-envspec
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_SRC: ${{ inputs.src }}
+        INPUT_ENV: ${{ inputs.env }}
+        INPUT_EXAMPLE: ${{ inputs.example }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_NO_ENV: ${{ inputs.no-env }}
+        INPUT_SCAN_SECRETS: ${{ inputs.scan-secrets }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: |
+        set -uo pipefail
+
+        norm_bool() {
+          printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+        }
+
+        NO_ENV="$(norm_bool "$INPUT_NO_ENV")"
+        SCAN_SECRETS="$(norm_bool "$INPUT_SCAN_SECRETS")"
+        FAIL_ON_ERROR="$(norm_bool "$INPUT_FAIL_ON_ERROR")"
+
+        case "$INPUT_COMMAND" in
+          check|scan) ;;
+          *)
+            echo "::error title=ENVSPEC_ACTION_ERROR::Unsupported command '$INPUT_COMMAND' (expected 'check' or 'scan')" >&2
+            echo "exit-code=2" >> "$GITHUB_OUTPUT"
+            echo "sarif-file=" >> "$GITHUB_OUTPUT"
+            exit 2
+            ;;
+        esac
+
+        ARGS=("$INPUT_COMMAND")
+
+        if [[ -n "$INPUT_CONFIG" ]]; then
+          ARGS+=(--config "$INPUT_CONFIG")
+        fi
+
+        if [[ -n "$INPUT_FORMAT" ]]; then
+          ARGS+=(--format "$INPUT_FORMAT")
+        fi
+
+        if [[ -n "$INPUT_SARIF_FILE" ]]; then
+          ARGS+=(--sarif-out "$INPUT_SARIF_FILE")
+        fi
+
+        if [[ "$INPUT_COMMAND" == "check" ]]; then
+          if [[ -n "$INPUT_EXAMPLE" && "$INPUT_EXAMPLE" != ".env.example" ]]; then
+            ARGS+=(--example "$INPUT_EXAMPLE")
+          fi
+          if [[ "$NO_ENV" == "true" ]]; then
+            ARGS+=(--no-env)
+          elif [[ -n "$INPUT_ENV" && "$INPUT_ENV" != ".env" ]]; then
+            ARGS+=(--env "$INPUT_ENV")
+          fi
+          if [[ -n "$INPUT_SRC" && "$INPUT_SRC" != "." ]]; then
+            ARGS+=(--src "$INPUT_SRC")
+          fi
+          if [[ "$SCAN_SECRETS" == "true" ]]; then
+            ARGS+=(--scan-secrets)
+          fi
+        else
+          if [[ "$NO_ENV" != "true" && -n "$INPUT_ENV" && "$INPUT_ENV" != ".env" ]]; then
+            ARGS+=(--env "$INPUT_ENV")
+          fi
+          if [[ -n "$INPUT_EXAMPLE" && "$INPUT_EXAMPLE" != ".env.example" ]]; then
+            ARGS+=(--example "$INPUT_EXAMPLE")
+          fi
+          if [[ "$SCAN_SECRETS" == "true" ]]; then
+            ARGS+=(--secrets)
+          fi
+          if [[ -n "$INPUT_SRC" && "$INPUT_SRC" != "." ]]; then
+            ARGS+=("$INPUT_SRC")
+          fi
+        fi
+
+        set +e
+        envspec "${ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        echo "exit-code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+        if [[ "$EXIT_CODE" -ne 2 && -n "$INPUT_SARIF_FILE" && -f "$INPUT_SARIF_FILE" ]]; then
+          echo "sarif-file=${INPUT_SARIF_FILE}" >> "$GITHUB_OUTPUT"
+        else
+          echo "sarif-file=" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [[ "$FAIL_ON_ERROR" == "true" && "$EXIT_CODE" -ne 0 ]]; then
+          exit "$EXIT_CODE"
+        fi

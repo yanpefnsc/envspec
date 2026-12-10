@@ -5,8 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from envspec import __version__
 from envspec.models import AuditReport, EnvRef, Issue, Severity
 from envspec.reporter import (
+    ENVSPEC_INFO_URI,
+    SARIF_SCHEMA_URI,
+    SARIF_VERSION,
+    SUPPORTED_FORMATS,
     format_error_output,
     format_report,
     redact_value,
@@ -133,7 +138,149 @@ def test_all_report_formats_redact_secret_values(tmp_path: Path) -> None:
     report = run_check(config=config, base_dir=tmp_path, run_ast_scan=False)
     assert report.passed is False
 
-    for fmt in ("text", "json", "github"):
+    for fmt in ("text", "json", "github", "sarif"):
         output = format_report(report, fmt=fmt)
         assert sentinel_secret not in output
         assert "not_an_int" not in output
+
+
+def test_format_report_sarif_schema_rules_and_results(tmp_path: Path) -> None:
+    issues = [
+        Issue(
+            code="INVALID_INT",
+            severity=Severity.ERROR,
+            message="Value for key 'PORT' must be an integer",
+            file=".env",
+            line=3,
+            key="PORT",
+            hint="Use digits only",
+        ),
+        Issue(
+            code="INVALID_INT",
+            severity=Severity.ERROR,
+            message="Value for key 'WORKERS' must be an integer",
+            file=".env",
+            line=4,
+            key="WORKERS",
+        ),
+        Issue(
+            code="UNREFERENCED_VAR",
+            severity=Severity.WARNING,
+            message="Variable 'UNUSED' is unused",
+            file=".env",
+            line=5,
+            key="UNUSED",
+        ),
+        Issue(
+            code="MISSING_IN_ENV",
+            severity=Severity.ERROR,
+            message="Key 'DB_URL' is missing from .env",
+            file=".env",
+            line=None,
+            key="DB_URL",
+        ),
+        Issue(
+            code="UNDECLARED_IN_EXAMPLE",
+            severity=Severity.ERROR,
+            message="Code reads 'API_URL'",
+            file=r".\src\app.py",
+            line=12,
+            key="API_URL",
+        ),
+        Issue(
+            code="CUSTOM_CHECK_NOTE",
+            severity=Severity.WARNING,
+            message="Custom rule finding",
+            file=str((tmp_path / "custom.env").resolve()),
+            line=2,
+        ),
+    ]
+    report = AuditReport(command="check", issues=issues)
+
+    sarif_str = format_report(report, fmt="sarif")
+    sarif = json.loads(sarif_str)
+
+    assert sarif["$schema"] == SARIF_SCHEMA_URI
+    assert sarif["version"] == SARIF_VERSION == "2.1.0"
+    assert isinstance(sarif["runs"], list) and len(sarif["runs"]) == 1
+
+    run = sarif["runs"][0]
+    driver = run["tool"]["driver"]
+    assert driver["name"] == "envspec"
+    assert driver["version"] == __version__
+    assert driver["semanticVersion"] == __version__
+    assert driver["informationUri"] == ENVSPEC_INFO_URI
+
+    # Rules must be deduplicated while preserving first-seen order
+    rules = driver["rules"]
+    rule_ids = [r["id"] for r in rules]
+    assert rule_ids == [
+        "INVALID_INT",
+        "UNREFERENCED_VAR",
+        "MISSING_IN_ENV",
+        "UNDECLARED_IN_EXAMPLE",
+        "CUSTOM_CHECK_NOTE",
+    ]
+    assert len(rule_ids) == len(set(rule_ids))
+    assert rules[0]["defaultConfiguration"]["level"] == "error"
+    assert rules[1]["defaultConfiguration"]["level"] == "warning"
+
+    results = run["results"]
+    assert len(results) == len(issues)
+
+    for res in results:
+        assert res["ruleId"] == rules[res["ruleIndex"]]["id"]
+        assert res["level"] in {"error", "warning", "note"}
+        assert isinstance(res["message"]["text"], str) and res["message"]["text"]
+        phys = res["locations"][0]["physicalLocation"]
+        assert phys["region"]["startLine"] >= 1
+        assert "\\" not in phys["artifactLocation"]["uri"]
+
+    assert results[0]["level"] == "error"
+    assert "Use digits only" in results[0]["message"]["text"]
+    assert results[0]["locations"][0]["physicalLocation"]["artifactLocation"] == {
+        "uri": ".env",
+        "uriBaseId": "%SRCROOT%",
+    }
+    assert results[0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 3
+
+    assert results[2]["level"] == "warning"
+    # When issue.line is None, startLine defaults to 1
+    assert results[3]["locations"][0]["physicalLocation"]["region"]["startLine"] == 1
+    # Relative Windows-style ./src\app.py normalizes cleanly to src/app.py
+    assert results[4]["locations"][0]["physicalLocation"]["artifactLocation"] == {
+        "uri": "src/app.py",
+        "uriBaseId": "%SRCROOT%",
+    }
+    assert results[5]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].startswith("file://")
+
+
+def test_format_report_sarif_clean_global_and_secret_redaction(tmp_path: Path) -> None:
+    assert "sarif" in SUPPORTED_FORMATS
+    assert format_error_output("Missing file", fmt="sarif") == "Error: Missing file"
+
+    clean_sarif = json.loads(format_report(AuditReport(command="scan"), fmt="sarif"))
+    assert clean_sarif["version"] == "2.1.0"
+    assert clean_sarif["runs"][0]["tool"]["driver"]["rules"] == []
+    assert clean_sarif["runs"][0]["results"] == []
+
+    # Global issue without a file omits locations cleanly
+    global_report = AuditReport(
+        command="check",
+        issues=[Issue(code="GLOBAL_NOTE", severity=Severity.WARNING, message="Global notice")],
+    )
+    global_sarif = json.loads(format_report(global_report, fmt="sarif"))
+    assert "locations" not in global_sarif["runs"][0]["results"][0]
+
+    # Secret signature in .env.example is flagged without exposing raw value in SARIF
+    synthetic_tok = "ghp_" + "9xKmPqRsTuVwXyZ0123456789AbCdEfGhIj"
+    (tmp_path / ".env.example").write_text(f"GH_TOKEN={synthetic_tok}\n", encoding="utf-8")
+    config = load_config(base_dir=tmp_path)
+    secret_report = run_check(config=config, base_dir=tmp_path, use_env=False, run_ast_scan=False)
+    sarif_text = format_report(secret_report, fmt="sarif")
+    assert synthetic_tok not in sarif_text
+    parsed = json.loads(sarif_text)
+    assert parsed["runs"][0]["tool"]["driver"]["rules"][0]["id"] == "POTENTIAL_SECRET"
+    assert parsed["runs"][0]["results"][0]["level"] == "error"
+    assert parsed["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == ".env.example"
+    assert parsed["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 1
