@@ -216,43 +216,59 @@ class _EnvAstVisitor(ast.NodeVisitor):
         alias = _extract_kwarg(call, "alias")
         return self._extract_alias_names(alias)
 
-    def _extract_annotated_field_aliases(self, annotation: ast.expr) -> list[str] | None:
-        if (
-            isinstance(annotation, ast.Subscript)
-            and _is_annotated_name(annotation.value)
-            and isinstance(annotation.slice, ast.Tuple)
+    def _extract_annotated_field_calls(self, annotation: ast.expr) -> list[ast.Call]:
+        """Collect Field(...) metadata calls from typing.Annotated[...] wrappers."""
+        calls: list[ast.Call] = []
+        current: ast.expr | None = annotation
+        while (
+            isinstance(current, ast.Subscript)
+            and _is_annotated_name(current.value)
+            and isinstance(current.slice, ast.Tuple)
+            and current.slice.elts
         ):
-            for meta in annotation.slice.elts[1:]:
+            for meta in current.slice.elts[1:]:
                 if self._is_field_call(meta):
                     assert isinstance(meta, ast.Call)
-                    aliases = self._extract_aliases_from_field_call(meta)
-                    if aliases:
-                        return aliases
+                    calls.append(meta)
+            current = current.slice.elts[0]
+        return calls
+
+    def _extract_annotated_field_aliases(self, annotation: ast.expr) -> list[str] | None:
+        for field_call in self._extract_annotated_field_calls(annotation):
+            aliases = self._extract_aliases_from_field_call(field_call)
+            if aliases:
+                return aliases
         return None
 
-    def _field_has_default(self, stmt: ast.AnnAssign) -> bool:
-        value = stmt.value
-        if value is None:
-            return False
-        if not self._is_field_call(value):
-            return True
-
-        assert isinstance(value, ast.Call)
-        default_kw = _extract_kwarg(value, "default")
+    def _field_call_has_default(self, call: ast.Call) -> bool:
+        default_kw = _extract_kwarg(call, "default")
         if default_kw is not None:
             return not (isinstance(default_kw, ast.Constant) and default_kw.value is Ellipsis)
 
-        default_factory_kw = _extract_kwarg(value, "default_factory")
+        default_factory_kw = _extract_kwarg(call, "default_factory")
         if default_factory_kw is not None and not (
             isinstance(default_factory_kw, ast.Constant) and default_factory_kw.value is None
         ):
             return True
 
-        if value.args:
-            first_arg = value.args[0]
+        if call.args:
+            first_arg = call.args[0]
             return not (isinstance(first_arg, ast.Constant) and first_arg.value is Ellipsis)
 
         return False
+
+    def _field_has_default(self, stmt: ast.AnnAssign) -> bool:
+        value = stmt.value
+        if value is not None:
+            if not self._is_field_call(value):
+                return True
+            assert isinstance(value, ast.Call)
+            return self._field_call_has_default(value)
+
+        return any(
+            self._field_call_has_default(field_call)
+            for field_call in self._extract_annotated_field_calls(stmt.annotation)
+        )
 
     def _extract_config_mapping(
         self,

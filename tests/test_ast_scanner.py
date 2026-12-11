@@ -169,6 +169,44 @@ class Settings(BaseSettings):
         assert by_key[key].has_default is True
 
 
+def test_scan_basesettings_annotated_field_defaults() -> None:
+    source = """
+from typing import Annotated
+import typing
+from pydantic import Field
+from pydantic_settings import BaseSettings
+
+class AnnotatedSettings(BaseSettings):
+    REQ_ANNOTATED: Annotated[str, Field(description="required")]
+    REQ_ELLIPSIS: Annotated[str, Field(default=...)]
+    OPT_DEFAULT_KW: Annotated[str, Field(default="production")]
+    OPT_DEFAULT_POS: Annotated[int, Field(30, ge=1)]
+    OPT_FACTORY: Annotated[list[str], Field(default_factory=list)]
+    OPT_NONE_KW: typing.Annotated[str | None, Field(default=None)]
+    OPT_NESTED_ALIASED: Annotated[
+        Annotated[str, Field(default="v1")],
+        Field(alias="NESTED_API_VERSION"),
+    ]
+"""
+    result = scan_python_source(source, file_label="annotated_settings.py")
+    assert result.issues == []
+    by_key = {ref.key: ref for ref in result.references if ref.key is not None}
+
+    expected_required = {"REQ_ANNOTATED", "REQ_ELLIPSIS"}
+    expected_optional = {
+        "OPT_DEFAULT_KW",
+        "OPT_DEFAULT_POS",
+        "OPT_FACTORY",
+        "OPT_NONE_KW",
+        "NESTED_API_VERSION",
+    }
+    assert set(by_key.keys()) == expected_required | expected_optional
+    assert result.required_keys == expected_required
+    for key in expected_optional:
+        assert by_key[key].required is False
+        assert by_key[key].has_default is True
+
+
 def test_scan_basesettings_import_variants_and_exclusions() -> None:
     source = """
 import os
